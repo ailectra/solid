@@ -98,13 +98,15 @@ describe("export conditions: dev/prod artifact pairing", () => {
   // at any hop is a mixed build (a dev solid-js whose `DEV` export is signals'
   // prod `undefined`, say).
   function requireHops(conditions: string[]): string[] {
+    // `require.resolve` returns native paths; compare them as the URLs `import` resolves to.
     const script =
       `const { createRequire } = require("node:module"); ` +
+      `const { pathToFileURL } = require("node:url"); ` +
       `const r = createRequire(process.cwd() + "/"); ` +
       `const web = r.resolve("@solidjs/web"); ` +
       `const solid = r.resolve("solid-js"); ` +
       `const signals = createRequire(solid).resolve("@solidjs/signals"); ` +
-      `process.stdout.write(JSON.stringify([web, solid, signals].map(p => p.replace(/^.*\\/packages\\//, ""))));`;
+      `process.stdout.write(JSON.stringify([web, solid, signals].map(p => pathToFileURL(p).href.replace(/^.*\\/packages\\//, ""))));`;
     return JSON.parse(
       execFileSync(process.execPath, [...conditions.map(c => `--conditions=${c}`), "-e", script], {
         cwd: process.cwd(),
@@ -210,7 +212,8 @@ describe("export conditions: dev/prod artifact pairing", () => {
     const script =
       `const solid = import.meta.resolve("solid-js/attribution"); ` +
       `const { createRequire } = await import("node:module"); ` +
-      `const signals = createRequire(solid).resolve("@solidjs/signals/attribution"); ` +
+      `const { pathToFileURL } = await import("node:url"); ` +
+      `const signals = pathToFileURL(createRequire(solid).resolve("@solidjs/signals/attribution")).href; ` +
       `process.stdout.write(JSON.stringify([solid, signals].map(p => p.replace(/^.*\\/packages\\//, ""))));`;
     const run = (conditions: string[]) =>
       JSON.parse(
