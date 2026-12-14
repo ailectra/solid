@@ -319,6 +319,8 @@ describe("server-function error-stack defaults (#3221)", () => {
     })));
   }
   let callId = 0;
+  // A path in the body may be native, JSON-escaped or a module id.
+  const slashed = (text: string) => text.replace(/\\+/g, "/");
 
   function applicationErrorFrame() {
     return new Error("Card declined");
@@ -384,7 +386,7 @@ describe("server-function error-stack defaults (#3221)", () => {
       for (const body of bodies) {
         expect(body).not.toContain("applicationErrorFrame");
         expect(body).not.toContain("file:///");
-        expect(body).not.toContain(process.cwd());
+        expect(slashed(body)).not.toContain(slashed(process.cwd()));
         expect(body).not.toContain('"stack"');
       }
       expect(bodies[1]).toContain("Internal Server Error");
@@ -403,7 +405,7 @@ describe("server-function error-stack defaults (#3221)", () => {
         throw applicationErrorFrame();
       });
       expect(body).toContain("applicationErrorFrame");
-      expect(body).toContain(process.cwd());
+      expect(slashed(body)).toContain(slashed(process.cwd()));
     } finally {
       process.env.NODE_ENV = previous;
     }
