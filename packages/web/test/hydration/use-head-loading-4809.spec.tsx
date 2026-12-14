@@ -69,11 +69,11 @@ describe("#4809 useHead under Loading — hydration", () => {
       flush();
       await sleep(5);
       applyChunk(container, rest, false);
-      await sleep(40);
-      flush();
+      await vi.waitFor(() => {
+        expect((globalThis as any)._$HY.done).toBe(true);
+      });
 
       expect(logs).toEqual([]);
-      expect((globalThis as any)._$HY.done).toBe(true);
       expect(container.querySelector("main")?.textContent).toBe("content");
       expect(container.querySelector("p")).toBeNull();
       expect(container.querySelector("span")?.textContent).toBe(expected[variant].span);
