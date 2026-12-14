@@ -82,9 +82,11 @@ async function run(mode: "loaded" | "streamed") {
 
     scenario.update!();
     flush();
-    await sleep(30);
-    flush();
-    expect(container.textContent).toBe("b:j12tail");
+    // Not a fixed sleep as above: the recompute is two chained timers (`a`,
+    // then `b`), and timer delays stretch under load.
+    await vi.waitFor(() => {
+      expect(container.textContent).toBe("b:j12tail");
+    });
     expect(servedSourceAskCount()).toBe(asksBefore + 1);
     expect(warn).not.toHaveBeenCalled();
   } finally {
