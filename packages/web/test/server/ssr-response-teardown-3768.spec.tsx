@@ -20,7 +20,6 @@ import {
 import { OBSERVE, createMemo, onCleanup, type DiagnosticEvent } from "solid-js";
 
 const TICK = 10;
-const LATE = TICK * 15;
 
 function delay(ms: number) {
   return new Promise(r => setTimeout(r, ms));
@@ -59,13 +58,17 @@ const abandoned = () =>
 
 /**
  * `<main>` with two boundaries: one reading a serialized async iterator
- * (one pull per tick, endless unless `limit`), one whose value settles at
- * `LATE`. Every chunk the render hands the response's sink passes through
- * `transformChunk`, which records it before the sink can drop it.
+ * (one pull per tick, endless unless `limit`), one whose value settles at its
+ * own teardown or when the test calls `settleLate`. Every chunk the render
+ * hands the response's sink passes through `transformChunk`, which records it
+ * before the sink can drop it.
  */
 function makePage(options: { limit?: number; location?: string } = {}) {
   const { limit = Infinity, location } = options;
   const stats = { pulls: 0, finallies: 0, cleanups: 0, writes: [] as string[] };
+  // Not a timer: under load a timer can fire before the teardown it must
+  // follow.
+  const late = Promise.withResolvers<void>();
   async function* ticks() {
     try {
       for (let n = 0; n < limit; n++) {
@@ -83,10 +86,13 @@ function makePage(options: { limit?: number; location?: string } = {}) {
     return <p>{tick()}</p>;
   };
   const Late = () => {
-    onCleanup(() => stats.cleanups++);
+    onCleanup(() => {
+      stats.cleanups++;
+      late.resolve();
+    });
     if (location) httpHeader("Location", location);
     const text = createMemo(async () => {
-      await delay(LATE);
+      await late.promise;
       return "late-done";
     });
     return <p>{text()}</p>;
@@ -105,17 +111,21 @@ function makePage(options: { limit?: number; location?: string } = {}) {
     stats.writes.push(chunk);
     return chunk;
   };
-  return { stats, App, transformChunk };
+  return { stats, App, transformChunk, settleLate: late.resolve };
 }
 
-/** What the render did once nobody could read it: nothing more reached the sink, nothing more was pulled. */
+/**
+ * What the render did once nobody could read it: nothing more reached the
+ * sink, nothing more was pulled — not even when the late boundary settles
+ * after the teardown.
+ */
 async function expectTornDown(
   stats: ReturnType<typeof makePage>["stats"],
   at: { pulls: number; writes: number }
 ) {
   await until(() => stats.cleanups === 2);
-  // Past the late boundary's settle, with the ticker's pulls stopped.
-  await delay(LATE + TICK * 5);
+  // Room for several more pulls, had the ticker not stopped.
+  await delay(TICK * 5);
   // The pull in flight at teardown may still settle (a generator queues
   // `return()` behind it); nothing starts another.
   expect(stats.pulls).toBeLessThanOrEqual(at.pulls + 1);
@@ -200,12 +210,15 @@ describe("createSSRResponse tears the render down when its body is cancelled (#3
   });
 
   test("a cancel after the render ended is a no-op", async () => {
-    const { stats, App, transformChunk } = makePage({ limit: 3 });
+    const { stats, App, transformChunk, settleLate } = makePage({ limit: 3 });
     const response = await createSSRResponse(
       renderToStream(() => <App />),
       createRequestEvent(new Request("http://localhost/")),
       { transformChunk }
     );
+    // After the ticker ends, so the late boundary still streams last.
+    await until(() => stats.finallies === 1);
+    settleLate();
     // Nothing read: the whole render sits queued in the body when it ends.
     await until(() => stats.cleanups === 2);
     expect(stats.writes.join("")).toContain("late-done");
@@ -289,14 +302,18 @@ describe("the render record of a torn-down createSSRResponse (#3768)", () => {
 
 describe("createSSRResponse streams a body read to the end unchanged (#3768)", () => {
   test("every chunk arrives, the sources end on their own, nothing is abandoned", async () => {
-    const { stats, App, transformChunk } = makePage({ limit: 5 });
+    const { stats, App, transformChunk, settleLate } = makePage({ limit: 5 });
     const response = await createSSRResponse(
       renderToStream(() => <App />),
       createRequestEvent(new Request("http://localhost/")),
       { transformChunk }
     );
     expect(response.status).toBe(200);
-    const html = await response.text();
+    const body = response.text();
+    // After the ticker ends, so the late boundary still streams last.
+    await until(() => stats.finallies === 1);
+    settleLate();
+    const html = await body;
     for (let n = 0; n < 5; n++) expect(html).toContain("tick" + n);
     expect(html).toContain("late-done");
     expect(html).toBe(stats.writes.join(""));
