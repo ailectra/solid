@@ -13,14 +13,20 @@ const delay = <T,>(ms: number, v?: T) => new Promise<T>(r => setTimeout(() => r(
 // The abandoned pass loops on after the response has ended (#3750 renders
 // fine and fails in the background), so each render also waits out the
 // discovery budget before its errors are read.
-async function render(code: () => any, errors: string[]) {
+async function render(code: (session: Promise<string>) => () => any, errors: string[]) {
+  // Settled by the first write, not a timer: the boundary must still be
+  // pending when the shell goes out.
+  const session = Promise.withResolvers<string>();
   const html = await Promise.race([
     new Promise<string>(resolve => {
       let html = "";
-      renderToStream(code, {
+      renderToStream(code(session.promise), {
         onError: (e: any) => void errors.push(String(e?.message ?? e))
       }).pipe({
-        write: (c: unknown) => void (html += String(c)),
+        write: (c: unknown) => {
+          html += String(c);
+          session.resolve("s");
+        },
         end: () => resolve(html)
       } as any);
     }),
@@ -93,7 +99,7 @@ describe("#3750 Errored around a pending Loading", () => {
   test.each([false, true])(
     "settles without a convergence error (outer Loading: %s)",
     async outer => {
-      const html = await render(app(outer, sessionPage(delay(30, "s"))), errors);
+      const html = await render(session => app(outer, sessionPage(session)), errors);
       expect(html).not.toBe("TIMEOUT");
       expect(errors.filter(e => e.includes("did not converge"))).toEqual([]);
       expect(html).toContain("SESSION_READY");
@@ -101,13 +107,11 @@ describe("#3750 Errored around a pending Loading", () => {
   );
 
   test("a re-render that does not re-create the boundary does not hold the response", async () => {
-    const session = delay(30, "s");
     let renders = 0;
-    const page = sessionPage(session);
-    const html = await render(
-      app(false, () => (renders++ === 0 ? page() : "<gone>")),
-      errors
-    );
+    const html = await render(session => {
+      const page = sessionPage(session);
+      return app(false, () => (renders++ === 0 ? page() : "<gone>"));
+    }, errors);
     expect(html).not.toBe("TIMEOUT");
     expect(errors.filter(e => e.includes("did not converge"))).toEqual([]);
     expect(renders).toBeGreaterThan(1);
@@ -119,11 +123,10 @@ describe("#3750 Errored around a pending Loading", () => {
     // fragment id; settling it would swap blank markup into the successor's
     // placeholder and turn the successor's own settle into a no-op.
     let renders = 0;
-    const page = sessionPage(delay(30, "s"));
-    const html = await render(
-      app(false, () => (renders++, page())),
-      errors
-    );
+    const html = await render(session => {
+      const page = sessionPage(session);
+      return app(false, () => (renders++, page()));
+    }, errors);
     expect(renders).toBeGreaterThan(1);
     const key = /<template id="pl-(\w+)">/.exec(html)?.[1];
     expect(key).toBeDefined();
